@@ -148,6 +148,42 @@ Legenda: **R** = riscontrato nel vecchio codice; **P** = progettato per 2.0; **V
 - La presenza di UI per gift card, referral o ruota non dimostra da sola la sicurezza dei saldi, dei bonus o delle estrazioni.
 - Le chiamate REST Supabase del vecchio client non dimostrano che tutte le operazioni siano protette da policy equivalenti a quelle progettate in 2.0.
 
+## B4. Matrice operativa completa funzione → modulo → dati → API → ruoli
+
+Le destinazioni sono contratti progettuali, non prova di implementazione già avvenuta. Le chiamate anonime non leggono direttamente tabelle riservate; i flussi pubblici usano endpoint con output allowlist.
+
+| Funzione 1.0 | Tabelle 2.0 principali | API/Edge Function 2.0 | Ruoli ammessi 2.0 | Regola di preservazione |
+|---|---|---|---|---|
+| Business Console e dashboard locale | venues, venue_members, venue_modules, subscriptions | business-bootstrap, venue-settings | Owner, Manager scoped | Mantiene configurazione e dashboard, senza privilegi Customer |
+| Customer Experience e QR cliente | customers, loyalty_transactions, venue_modules | public-venue-bootstrap, public-card-view | Customer, anon con token limitato | QR mostra solo moduli pubblici attivi del locale |
+| Tessera, timbri, punti, premi e cassa | customers, loyalty_transactions, staff_devices | public-loyalty-register, counter-loyalty-action | Customer, Owner, Manager, Staff Device | Ledger atomico, idempotente e non enumerabile |
+| Referral B2C | customers, referral_events, loyalty_transactions | referral-process | Customer per richiesta/stato proprio; server per attribuzione/bonus | Inviter, invited, stato, bonus e storni tracciati |
+| Referral B2B/partner | partner_leads, agencies, referral_events, subscriptions, subscription_events | referral-process, admin-subscription-action | Agency Admin scoped; Superadmin | Trial/attribuzione solo dopo validazione server-side |
+| Compleanni | customers, consent_records, venue_modules | customer-profile-update, notification-dispatch | Customer; Business scoped per consultazione necessaria | Finalità birthday_promo separata e revocabile |
+| Gift card | gift_cards, gift_card_transactions, customers | gift-card-action, public-card-view | Owner/Manager/Staff autorizzato; Customer solo carta propria | Saldo sempre riconciliato col ledger, mai negativo |
+| Ruota | wheel_spins, customers, venue_modules | public-engagement | Customer o anon con token/proof; server RNG | Esito server-side, limiti e anti-replay |
+| Offerte lampo | flash_offers, flash_offer_claims, customers | flash-offer-claim, public-engagement | Business per gestione; Customer/anon per claim; Staff per riscatto | Capienza atomica, codice hash e stato claim |
+| Sondaggi | surveys, survey_votes | public-engagement | Business scoped; Customer/anon per voto | Dedup per sondaggio e voter pseudonimo |
+| Preventivi | quote_requests, customers | public-quote-submit | Customer/anon invio; Business scoped gestione | Non confondere con bookings |
+| Appuntamenti/prenotazioni | bookings, customers | public-booking-create, public-booking-cancel | Customer/anon con token; Business scoped | Disponibilità e concorrenza gestite server-side |
+| Tavoli, chiamata cameriere e conto | venue_tables, table_calls | public-table-call | Customer/anon con QR/GPS proof; Staff/Business scoped | Cooldown, firma QR, audit e stato |
+| Radar Live | venues, venue_tables, table_calls | public-table-call | Customer/anon con consenso posizione | Raggio configurato 80m di default; fallback QR secondo modalità |
+| Lista d'attesa | waitlist_entries | public-engagement, waitlist-manage | Customer/anon con token; Staff/Business scoped | Token ospite e accesso solo alla propria posizione |
+| Menu digitale | venues, venue_modules | public-venue-bootstrap | Customer/anon; Business per configurazione link | Preserva link esterno, non presume editor menu |
+| Asporto/WhatsApp | whatsapp_orders, customers | public-whatsapp-order-log | Customer/anon; Business per consultazione | Registra richiesta, non dichiara fulfillment o pagamento |
+| QR, locandine, card social | venues, venue_modules | public-venue-bootstrap; generazione asset lato app | Business; pubblico solo contenuti autorizzati | Mantiene generazione/stampa e template |
+| Widget iframe | venues, venue_modules | public-venue-bootstrap | Business configura; anon legge allowlist | Embed isolato, origine e CSP controllate |
+| Team/Staff | staff_devices, venue_members, audit_logs | staff-device-auth | Owner/Manager; Staff Device nel proprio scope | Pairing monouso, token hash e revoca |
+| Notifiche | push_subscriptions, venues, profiles | push-subscription-manage, notification-dispatch | Profilo/dispositivo proprio; Business scoped per dispatch | Endpoint/chiavi cifrati; VAPID solo server-side |
+| Copilota AI | venues, venue_modules, subscriptions, audit_logs | ai-copilot | Owner/Manager con piano/modulo attivo | Mantiene Copilota Business; chatbot Customer separato |
+| Superadmin | platform_settings, agencies, venues, subscriptions, audit_logs | admin-subscription-action, admin-platform | Superadmin con MFA | Nessun segreto o service_role nel browser |
+| Agenzie White Label | agencies, agency_members, venues, partner_leads, referral_events | agency-admin APIs, referral-process | Agency Admin nel proprio agency_id | Isolamento cross-agency obbligatorio |
+| Piani, trial e abbonamenti | subscriptions, subscription_events, audit_logs | admin-subscription-action, billing-webhook | Superadmin; Agency Admin limitato | Storico non cancellabile, webhook idempotenti |
+| Feedback e recensioni | private_feedbacks, consent_records, review_events | public-review-action | Customer/anon; Business scoped | Link pubblico neutrale; feedback privato facoltativo |
+| Privacy e consensi | consent_records, customers, private_feedbacks | consent-manage, gdpr-export, gdpr-erasure | Soggetto proprio; Business con permessi limitati | Finalità distinte, prova versionata e revoca |
+| PWA/service worker | venue_modules (config pubblica), asset statici | bootstrap allowlist; nessuna API per cache privata | Tutti secondo area | Cache solo asset statici; nessun dato sensibile offline |
+| Backup/export | audit_logs, dati tenant autorizzati | gdpr-export, backup workflow | Owner per perimetro; Superadmin operativo | Export verificato, auditato e minimizzato |
+
 ## B3. Separazione recensioni e feedback
 
 Il comportamento legacy che invia voti alti verso Google e voti bassi verso un canale privato costituisce review gating. In 2.0 è vietato.
@@ -934,6 +970,9 @@ Il consenso non deve essere preselezionato. La revoca deve essere accessibile e 
 
 ## G2. Collegamento private_feedbacks / consent_records
 
+Controllo transazionale obbligatorio: il backend deve confrontare customer_id oppure subject_ref_hash del feedback con lo stesso soggetto del record di consenso; verificare purpose = private_feedback, status = granted, captured_at <= submitted_at, assenza di revoca efficace prima dell'invio e policy_version valida in quella data. La versione dell'informativa e l'hash del testo mostrato devono essere conservati nella prova. Il solo vincolo di venue non basta. Per soggetti anonimi il subject_ref_hash deve essere un HMAC con chiave server-side e ambito limitato al locale/finalità.
+
+
 - \`private_feedbacks.consent_record_id\` obbligatorio.
 - FK composita su \`venue_id,consent_record_id\`.
 - Prima dell'inserimento il backend verifica che il consenso sia \`granted\`, non revocato, della finalità \`private_feedback\`, e riferito allo stesso soggetto/tenant.
@@ -1131,6 +1170,10 @@ La migrazione è un progetto futuro separato. Nessuna lettura/scrittura di produ
 | feedback legacy | private_feedbacks solo se base e prova valide | Non inventare consensi retroattivi |
 | recensioni/link | venues.google_review_url, review_events solo nuovi click | Rimuovere gating |
 | configurazioni browser | venue_modules | Migrare solo valori verificati, non token o segreti |
+| saldi/movimenti gift card | gift_cards, gift_card_transactions | Riconciliare saldi e movimenti; se lo storico non esiste, registrare saldo di apertura con provenienza verificata, senza inventare transazioni |
+| utilizzi offerte | flash_offer_claims | Importare solo claim verificabili e non scaduti; altrimenti partire da zero e documentare il limite |
+| dispositivi push | push_subscriptions | Non migrare endpoint/chiavi legacy in chiaro; richiedere nuova sottoscrizione e cifrare server-side |
+| referral B2C/B2B | referral_events, partner_leads | Migrare attribuzioni dimostrabili; non ricalcolare bonus non provati |
 
 ## K3. Passaggi
 
@@ -1298,9 +1341,15 @@ La soglia temporale del rollback va misurata in staging e non promessa senza pro
 - [ ] Timbro/riscatto è atomico e idempotente.
 - [ ] Referral auto-referenza e doppio bonus sono bloccati.
 - [ ] Gift card non può andare in saldo negativo.
+- [ ] Ogni emissione/ricarica/utilizzo/rimborso/rettifica crea un movimento gift_card_transactions idempotente e append-only.
+- [ ] Saldo gift card e ledger quadrano dopo operazioni concorrenti, retry e storni.
 - [ ] Ruota rifiuta configurazioni con probabilità non valide e usa RNG server-side.
 - [ ] Replay ruota è bloccato.
 - [ ] Offerta non supera max_claims sotto concorrenza.
+- [ ] Claim duplicati, claim scaduti e codici riutilizzati sono rifiutati.
+- [ ] Referral B2C e B2B registra invitante, invitato, scope, attribuzione, stato, bonus maturato/erogato e annullamento.
+- [ ] Self-referral, referral circolari, attribuzioni duplicate e doppio bonus sono rifiutati.
+- [ ] Push subscription memorizza solo endpoint/chiavi cifrati, revoca immediatamente e non è accessibile ad anon.
 - [ ] Sondaggio non accetta doppio voto per chiave dedup.
 
 ## N4. Radar, tavoli e waitlist

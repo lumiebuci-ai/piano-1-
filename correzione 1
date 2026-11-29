@@ -667,6 +667,13 @@ ALTER TABLE referral_events
 
 L'esempio è illustrativo: durante la migrazione verificare prima PK/unique già presenti per non duplicare vincoli. Applicare esplicitamente FK composite anche a `bookings.customer_id`, `quote_requests.customer_id`, `whatsapp_orders.customer_id`, `survey_votes.customer_id`, `gift_cards.issued_to_customer_id`, `customers.referred_by_customer_id`, `gift_card_transactions`, `flash_offer_claims`, `referral_events` e ogni altra FK tenant-scoped. Per relazioni opzionali usare colonne nullable e MATCH SIMPLE, con vincoli CHECK che impediscano stati parziali incoerenti. Per agency-scoped usare `(agency_id,id)`; non consentire link tra agency diverse.
 
+Vincoli aggiuntivi obbligatori:
+
+- `referral_events.referrer_customer_id` e `referred_customer_id` implicano `venue_id IS NOT NULL`; `partner_lead_id` implica `agency_id IS NOT NULL`. Un CHECK impedisce combinazioni scope/identità parziali o contraddittorie.
+- Per `push_subscriptions`, `profile_id` riferisce `profiles(id)` e `venue_id` riferisce `venues(id)`; l'associazione profilo-locale è autorizzata verificando membership o challenge dispositivo, non dedotta dalla sola FK.
+- Per `gift_card_transactions`, valuta uguale a quella della gift card e `balance_after = balance_before + delta` sono verificati nella RPC/trigger transazionale; il tipo movimento determina il segno del delta.
+- Per `flash_offer_claims`, `customer_id` e `subject_ref_hash` sono alternativi o coesistenti solo se il backend dimostra che appartengono alla stessa sessione/soggetto.
+
 Regola di accettazione: deve fallire a livello PostgreSQL ogni tentativo di collegare un figlio del tenant A a un padre del tenant B, anche se il chiamante usa una Edge Function con bug.
 
 ### C5.1 Indici e vincoli aggiuntivi
@@ -1357,7 +1364,7 @@ La soglia temporale del rollback va misurata in staging e non promessa senza pro
 
 ## O1. Correzioni strutturali introdotte in questa revisione
 
-1. **Conteggio database:** canonizzate esattamente 28 tabelle e inserita \`consent_records\` nell'elenco principale, nel diagramma logico, nella matrice RLS e nei test.
+1. **Conteggio database:** canonizzate 32 tabelle, incluse consent_records e le quattro nuove tabelle, in elenco, diagramma logico, definizioni, matrice RLS e test.
 2. **RLS:** matrice completa 32 tabelle × 7 ruoli, con default deny e superfici pubbliche via RPC/Edge Functions.
 3. **FK composite:** portate nel Documento C le relazioni tenant-scoped, incluse table_calls/venue_tables, loyalty_transactions/customers, survey_votes/surveys e wheel_spins/customers.
 4. **Feedback e consensi:** \`private_feedbacks\` richiede un riferimento composito a \`consent_records\`; consensi granulari, versionati e revocabili senza cancellazione della prova.
@@ -1409,7 +1416,7 @@ Spotly 2.0 può essere dichiarato pronto soltanto quando:
 Per tutte le tabelle storiche/ledger (`subscription_events`, `loyalty_transactions`, `gift_card_transactions`, `referral_events`, `consent_records`, `audit_logs`):
 
 1. Revocare i privilegi SQL diretti `UPDATE` e `DELETE` ai ruoli applicativi e al ruolo API ordinario; nessuna policy RLS concede tali operazioni.
-2. Aggiungere trigger `BEFORE UPDATE OR DELETE` che rifiutano la mutazione, con eccezioni tecniche soltanto per procedure di manutenzione formalmente autorizzate e auditabili. La cancellazione amministrativa non è un'eccezione ordinaria.
+2. Aggiungere trigger `BEFORE UPDATE OR DELETE` che rifiutano sempre la mutazione per le tabelle ledger/storiche. Non prevedere eccezioni applicative o bypass ordinari; eventuali interventi straordinari su backup/restore sono fuori dal normale piano applicativo, approvati e auditati.
 3. Le Edge Functions invocano RPC transazionali con permessi minimi; le RPC possono solo inserire nuovi eventi e aggiornare proiezioni/saldi denormalizzati nella stessa transazione.
 4. Rettifiche, rimborsi, revoche e annullamenti sono nuovi eventi compensativi collegati all'evento originario; l'evento originario resta immutato.
 5. FK verso lo storico usano `ON DELETE RESTRICT`/soft archive; mai `ON DELETE CASCADE`. La retention è definita per categoria e obbligo legale; alla scadenza si applica anonimizzazione o pseudonimizzazione solo se compatibile con audit e obblighi.

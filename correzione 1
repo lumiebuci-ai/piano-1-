@@ -604,7 +604,7 @@ Le seguenti sono specifiche di colonne e vincoli da tradurre in DDL durante la f
 
 ### 29. gift_card_transactions
 - `id uuid PK`, `venue_id uuid NOT NULL`, `gift_card_id uuid NOT NULL`.
-- `movement_type text CHECK IN (issue, reload, redeem, refund, adjustment)`; `amount numeric(12,2) NOT NULL CHECK (amount > 0)`; `balance_delta numeric(12,2) NOT NULL`; `currency char(3) NOT NULL`.
+- `movement_type text CHECK IN (issue, reload, redeem, refund, adjustment)`; `amount numeric(12,2) NOT NULL CHECK (amount > 0)`; `currency char(3) NOT NULL`.
 - `balance_before numeric(12,2) NOT NULL CHECK (balance_before >= 0)`, `balance_after numeric(12,2) NOT NULL CHECK (balance_after >= 0)`; CHECK `balance_after = balance_before + CASE WHEN movement_type='redeem' THEN -amount ELSE amount END`; currency uguale a gift_cards.currency.
 - `operation_ref text NULL`, `idempotency_key text NOT NULL`, `actor_type text CHECK IN (profile, staff_device, system, provider)`, `actor_profile_id uuid NULL`, `actor_device_id uuid NULL`, `created_at timestamptz NOT NULL DEFAULT now()`.
 - UNIQUE `(venue_id,id)`, `(venue_id,idempotency_key)`; FK composite `(venue_id,gift_card_id) -> gift_cards(venue_id,id)`; FK actor_profile_id -> profiles.id; FK composite `(venue_id,actor_device_id) -> staff_devices(venue_id,id)`.

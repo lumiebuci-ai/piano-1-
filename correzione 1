@@ -588,20 +588,19 @@ Le seguenti sono specifiche di colonne e vincoli da tradurre in DDL durante la f
 - Append-only; metadata senza password, token, segreti o PII non necessaria. Accesso limitato.
 
 ### 28. consent_records
-- \`id uuid PK\`
-- \`venue_id uuid NOT NULL FK venues.id\`
-- \`customer_id uuid NULL\`
-- \`subject_ref_hash text NULL\` (per soggetto non registrato, se necessario)
-- \`purpose text CHECK service|privacy_notice|marketing|birthday_promo|private_feedback|profiling\`
-- \`policy_version text NOT NULL\`
-- \`status text CHECK granted|withdrawn|rejected\`
-- \`captured_via text CHECK customer_ui|business_ui|paper_import|api\`
-- \`captured_at timestamptz NOT NULL\`, \`withdrawn_at timestamptz NULL\`
-- \`evidence_json jsonb NOT NULL\` (versione testo, timestamp, contesto e prova minima)
-- \`created_at timestamptz NOT NULL DEFAULT now()\`
-- \`UNIQUE(venue_id,id)\`
-- FK composita opzionale \`(venue_id,customer_id) -> customers(venue_id,id)\`.
-- Append-only: una revoca è un nuovo record/evento collegato logicamente al consenso originario; non si sovrascrive né si elimina la prova precedente.
+- `id uuid PK`, `venue_id uuid NOT NULL FK venues.id`, `customer_id uuid NULL`, `subject_ref_hash text NULL`.
+- `subject_key text NOT NULL`: HMAC server-side stabile per il soggetto nello scope del locale; non è prodotto dal browser e non è hash semplice di email/telefono.
+- `purpose text CHECK IN (service, privacy_notice, marketing, birthday_promo, private_feedback, profiling)`; finalità sempre distinte.
+- `policy_version text NOT NULL`, `policy_text_hash text NOT NULL`.
+- `status text CHECK IN (granted, rejected, revoked)`; ogni riga è un evento immutabile.
+- `origin_consent_id uuid NULL`: NULL per grant/rejection originari; obbligatorio per evento revoked e riferito all'ID del grant originario.
+- `captured_via text CHECK IN (customer_ui, business_ui, paper_import, api)`, `captured_at timestamptz NOT NULL`, `evidence_json jsonb NOT NULL` con versione/hash testo mostrato, timestamp UTC, canale, azione affermativa e prova minima.
+- `actor_profile_id uuid NULL FK profiles.id`, `actor_device_id uuid NULL` con FK composita `(venue_id,actor_device_id) -> staff_devices(venue_id,id)`; `created_at timestamptz NOT NULL DEFAULT now()`.
+- CHECK: esattamente uno tra customer_id e subject_ref_hash; status=revoked se e solo se origin_consent_id è valorizzato. La revoca è una nuova riga e non si usa withdrawn_at per mutare il grant.
+- UNIQUE `(venue_id,id)` e `(venue_id,id,subject_key,purpose)`; UNIQUE parziale `(venue_id,origin_consent_id) WHERE status='revoked'`.
+- FK composita `(venue_id,customer_id) -> customers(venue_id,id)`; FK self-composite `(venue_id,origin_consent_id,subject_key,purpose) -> consent_records(venue_id,id,subject_key,purpose)`.
+- Trigger di integrità: l'origine deve essere un evento status=granted, dello stesso soggetto/locale/finalità, con captured_at non successivo alla revoca e senza revoca precedente. La FK composita garantisce soggetto, locale e finalità; il trigger garantisce che l'origine sia un grant e non una revoca o rejection.
+- Append-only: nessun UPDATE/DELETE ordinario. La prova originaria resta immutata.
 
 ### 29. gift_card_transactions
 - `id uuid PK`, `venue_id uuid NOT NULL`, `gift_card_id uuid NOT NULL`.
@@ -610,7 +609,7 @@ Le seguenti sono specifiche di colonne e vincoli da tradurre in DDL durante la f
 - `operation_ref text NULL`, `idempotency_key text NOT NULL`, `actor_type text CHECK IN (profile, staff_device, system, provider)`, `actor_profile_id uuid NULL`, `actor_device_id uuid NULL`, `created_at timestamptz NOT NULL DEFAULT now()`.
 - UNIQUE `(venue_id,id)`, `(venue_id,idempotency_key)`; FK composite `(venue_id,gift_card_id) -> gift_cards(venue_id,id)`; FK actor_profile_id -> profiles.id; FK composite `(venue_id,actor_device_id) -> staff_devices(venue_id,id)`.
 - CHECK: actor_type profile richiede actor_profile_id; staff_device richiede actor_device_id; system/provider non accettano actor dichiarati dal client.
-- Append-only. Importo, delta e saldo sono registrati nella stessa transazione che blocca la gift card con `SELECT ... FOR UPDATE`; redeem rifiuta saldo insufficiente; refund/adjustment richiedono permesso e riferimento compensativo. Vietati doppi utilizzi tramite idempotency key e riferimento operazione.
+- Append-only. Importo e saldo risultante sono registrati nella stessa transazione che blocca la gift card con `SELECT ... FOR UPDATE`; redeem rifiuta saldo insufficiente; refund/adjustment richiedono permesso e riferimento compensativo. Vietati doppi utilizzi tramite idempotency key e riferimento operazione.
 
 ### 30. flash_offer_claims
 - `id uuid PK`, `venue_id uuid NOT NULL`, `flash_offer_id uuid NOT NULL`, `customer_id uuid NULL`, `subject_ref_hash text NULL`.
@@ -774,10 +773,10 @@ Per ogni FK composita la tabella padre deve possedere la UNIQUE esatta sulle col
 - `venues`: `referred_by_venue_id IS NULL OR agency_id IS NOT NULL`; la FK composita garantisce la stessa agenzia.
 - `partner_leads`: quando `agency_id` e `venue_id` o `referred_by_venue_id` sono entrambi valorizzati, il locale deve appartenere alla stessa agenzia.
 - `customers`: `referred_by_customer_id IS NULL OR referred_by_customer_id <> id`; la FK composita impone lo stesso locale.
-- `loyalty_transactions`: `staff_device_id IS NULL OR actor_profile_id IS NOT NULL OR staff_device_id IS NOT NULL`; il device deve appartenere allo stesso venue. Importi/variazioni sono coerenti con `transaction_type`.
+- `loyalty_transactions`: `actor_profile_id` e `staff_device_id` sono riferimenti opzionali distinti; se è valorizzato staff_device_id, la FK composita impone il medesimo venue e la RPC verifica device attivo/scope. Non introdurre un CHECK tautologico tra i due attori. Importi/variazioni sono coerenti con `transaction_type`.
 - `gift_card_transactions`: senza introdurre una colonna delta ulteriore, il segno è determinato da `movement_type`: `issue`, `reload`, `refund` e `adjustment` accreditano `amount`; `redeem` lo addebita. CHECK `balance_after = balance_before + CASE WHEN movement_type='redeem' THEN -amount ELSE amount END`; adjustment negativo va registrato come movimento compensativo `redeem` con operation_ref collegato. La valuta deve coincidere con quella della gift card.
 - `flash_offers`: `starts_at < ends_at`; `claims_count >= 0`; se `max_claims` non è NULL, `claims_count <= max_claims`.
-- `flash_offer_claims`: esattamente uno tra `customer_id` e `subject_ref_hash`; il device di riscatto deve appartenere allo stesso venue. Transizioni consentite: reserved→redeemed, reserved→expired, reserved→cancelled; rejected è terminale e non incrementa il contatore. Redeemed è terminale e non libera capienza. Le transizioni sono RPC-only e aggiornano claims_count nella stessa transazione. I codici hash non sono mai restituiti al client dopo l'emissione.
+- `flash_offer_claims`: esattamente uno tra `customer_id` e `subject_ref_hash`; CHECK `expires_at > reserved_at`; `redeemed_at` è valorizzato se e solo se status=redeemed; `terminal_at` è valorizzato per redeemed/expired/cancelled/rejected. Il device di riscatto deve appartenere allo stesso venue. Transizioni consentite: reserved→redeemed, reserved→expired, reserved→cancelled; rejected è terminale e non incrementa il contatore. Redeemed è terminale e non libera capienza. Le transizioni sono RPC-only e aggiornano claims_count nella stessa transazione. I codici hash non sono mai restituiti al client dopo l'emissione.
 - `consent_records`: esattamente uno tra `customer_id` e `subject_ref_hash`; `subject_key` è obbligatorio e prodotto con HMAC server-side su soggetto + venue, mai dal browser.
 - `push_subscriptions`: almeno uno tra `profile_id` e `device_ref_hash`; FK profilo/venue verificano identità e tenant, mentre l'eventuale membership o challenge dispositivo è verificata dalla funzione autorizzativa. Non imporre FK a venue_members perché una sottoscrizione può appartenere a un Customer e non soltanto a un membro Business.
 - `referral_events`: almeno uno tra `venue_id` e `agency_id`; se entrambi sono valorizzati, il venue deve appartenere all'agenzia tramite FK composite `(agency_id,venue_id)`. Customer referral richiede venue e riferimenti cliente coerenti; partner/agency referral richiede agency e partner_lead; referrer e referred non possono coincidere.
@@ -932,19 +931,20 @@ La matrice indica capacità massime e non sostituisce le policy SQL specifiche. 
 | push_subscriptions | F audited access | F metadata aggregate | F own metadata | F own metadata | F self/revoke | F own/revoke | F subscribe via endpoint |
 | referral_events | F audited access | F own agency | F own venue aggregate | F own venue aggregate | — | F own referral status | F create attribution request |
 
-## D4. Default deny e superfici pubbliche
+## D4. Default deny e superfici pubbliche — regola coerente con D3
 
-- RLS abilitata su tutte le 32 tabelle.
-- Nessuna policy generica \`USING (true)\` su tabelle operative.
-- Nessuna policy anon di SELECT su customers, profiles, subscriptions, audit_logs, consent_records, private_feedbacks, push_subscriptions o ledger (inclusi gift_card_transactions, referral_events e claim).
-- Le operazioni pubbliche passano da RPC/Edge Functions con output allowlist.
-- Le viste pubbliche devono essere security-invoker ove supportato e comunque testate con ruolo anonimo; se serve security-definer, usare funzione minimale, owner controllato e search_path fisso.
-- Ogni funzione SECURITY DEFINER deve verificare esplicitamente tenant e ruolo e non deve accettare un tenant ID come autorizzazione sufficiente.
-- I ruoli Manager e Staff hanno scope più ristretto dell'Owner; l'applicazione verifica anche i permessi di modulo.
-- Le policy non si basano su claim JWT personalizzati modificabili dal client.
-- I test verificano anche UPDATE/DELETE, non solo SELECT.
+- RLS è abilitata su tutte le 32 tabelle. Nessuna policy generica `USING (true)` o `WITH CHECK (true)` apre tabelle operative.
+- `anon` non riceve SELECT/INSERT/UPDATE/DELETE diretto su nessuna delle 32 tabelle. Le celle `F` in D3 significano esclusivamente chiamata a RPC/Edge Function allowlist, non grant SQL diretto.
+- **Scelta univoca per offerte e sondaggi:** il browser NON legge viste pubbliche né tabelle `flash_offers` o `surveys`. Lista offerte, dettaglio, domanda/opzioni e azioni di claim/voto passano esclusivamente da `public-engagement` o `flash-offer-claim`. Non creare viste pubbliche per queste due aree.
+- Anche configurazione pubblica venue/moduli, QR tavolo, tessere, waitlist, booking, preventivi, WhatsApp, recensioni e feedback passano dalle RPC/Edge Functions nominate in E4. Non esistono viste pubbliche con accesso anonimo diretto.
+- Gli endpoint offerte restituiscono soltanto identificativo pubblico, titolo, descrizione, finestra, stato pubblicabile e campi esplicitamente allowlist; non restituiscono `claims_count` interno, capienza riservata, claim_code_hash, identità cliente, codici, token o dati amministrativi. Gli endpoint sondaggi restituiscono solo domanda, opzioni e finestra/stato pubblicabile; mai voter_hash, voti individuali o metadati privati.
+- Le RPC/Edge Functions verificano identità o token, tenant, membership/ruolo, stato locale, modulo attivo, finestra temporale, limiti, rate limit e idempotenza. Il tenant ID inviato dal browser è un selettore, non un'autorizzazione.
+- Le funzioni `SECURITY DEFINER` hanno owner controllato, `search_path` fisso, EXECUTE revocato a PUBLIC e grant solo ai ruoli tecnici necessari; validano ogni parametro e restituiscono output minimizzato.
+- `service_role` resta esclusivamente server-side; poiché bypassa RLS, ogni Edge Function che la usa ricostruisce e autorizza identità, tenant, scope, piano e permesso prima dell'operazione.
+- Manager e Staff hanno scope più ristretto dell'Owner; le policy verificano anche i permessi del modulo. I custom claims modificabili dal client non sono fonte autoritativa.
+- I test verificano SELECT/INSERT/UPDATE/DELETE per tutti i sette ruoli applicativi, inclusi tentativi anon diretti e accessi cross-tenant.
 
-**Mappatura JWT/membership:** Superadmin deriva da membership/flag amministrativo non modificabile dal client e MFA verificata; Agency Admin da `agency_members` attiva e `agency_id` derivato dal DB; Owner/Manager da `venue_members` attiva e ruolo persistito; Staff Device da token casuale con hash, revoca e scope verificati; Customer da token tessera o sessione associata al customer; Public Anon da `anon` con sole funzioni pubbliche allowlist. Il ruolo `authenticated` da solo non conferisce accesso a righe Business o Customer.
+**Mappatura JWT/membership:** Superadmin deriva da membership/flag amministrativo protetto e MFA verificata; Agency Admin da `agency_members` attiva e agency_id derivato dal DB; Owner/Manager da `venue_members` attiva e ruolo persistito; Staff Device da token casuale con hash, revoca e scope verificati; Customer da token tessera/sessione associata; Public Anon da `anon` con sole funzioni pubbliche allowlist. `authenticated` da solo non conferisce accesso Business o Customer.
 
 ## D5. Funzioni autorizzative centralizzate
 

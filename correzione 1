@@ -633,6 +633,61 @@ Le seguenti sono specifiche di colonne e vincoli da tradurre in DDL durante la f
 - Almeno un contesto valido: venue, agency o partner lead; referrer e referred non possono coincidere. FK composite per coppie cliente/locale e agency/lead; UNIQUE su idempotency key nel relativo scope. Evento append-only; annullamento e storno tramite nuovi eventi compensativi collegati a `related_event_id`.
 - Il bonus è maturato solo dopo evento di qualificazione verificato server-side; erogazione atomica e unica; impedire self-referral, cicli, account duplicati e attribuzioni multiple incompatibili.
 
+## C3.33 Registro completo delle FK composite e dei vincoli di tenant
+
+Questa sezione è normativa e integra le FK indicate nelle singole definizioni C3. Ogni vincolo va materializzato nel DDL della tabella figlia; il codice applicativo non sostituisce la protezione PostgreSQL.
+
+| Tabella figlia | Colonne figlie | Tabella padre | Colonne padre | Obbligatorietà e regola |
+|---|---|---|---|---|
+| venues | agency_id | agencies | id | FK semplice nullable; un locale può essere indipendente |
+| venues | agency_id, referred_by_venue_id | venues | agency_id, id | opzionale; locale referente deve appartenere alla stessa agenzia |
+| agency_members | agency_id | agencies | id | obbligatoria; profile_id → profiles.id |
+| venue_members | venue_id | venues | id | obbligatoria; profile_id → profiles.id |
+| staff_devices | venue_id | venues | id | obbligatoria; created_by → profiles.id |
+| venue_modules | venue_id | venues | id | obbligatoria; updated_by → profiles.id |
+| subscriptions | venue_id, id | chiave padre subscriptions | venue_id, id | UNIQUE(venue_id,id), valorizzata solo per scope venue |
+| subscriptions | agency_id, id | chiave padre subscriptions | agency_id, id | UNIQUE(agency_id,id), valorizzata solo per scope agency; CHECK XOR scope |
+| subscription_events | venue_id, subscription_id | subscriptions | venue_id, id | opzionale secondo scope; ON DELETE RESTRICT |
+| subscription_events | agency_id, subscription_id | subscriptions | agency_id, id | opzionale secondo scope; ON DELETE RESTRICT; CHECK XOR |
+| partner_leads | agency_id | agencies | id | nullable; lead piattaforma senza agenzia ammesso |
+| partner_leads | agency_id, venue_id | venues | agency_id, id | opzionale; venue deve appartenere alla stessa agenzia |
+| partner_leads | agency_id, id | chiave padre partner_leads | agency_id, id | UNIQUE necessario per referral B2B |
+| customers | venue_id | venues | id | obbligatoria |
+| customers | venue_id, referred_by_customer_id | customers | venue_id, id | opzionale; stesso locale; self-referral vietato |
+| loyalty_transactions | venue_id, customer_id | customers | venue_id, id | obbligatoria; ON DELETE RESTRICT |
+| gift_cards | venue_id, issued_to_customer_id | customers | venue_id, id | opzionale; ON DELETE RESTRICT |
+| gift_card_transactions | venue_id, gift_card_id | gift_cards | venue_id, id | obbligatoria; ON DELETE RESTRICT |
+| flash_offers | venue_id | venues | id | obbligatoria |
+| flash_offer_claims | venue_id, flash_offer_id | flash_offers | venue_id, id | obbligatoria; ON DELETE RESTRICT |
+| flash_offer_claims | venue_id, customer_id | customers | venue_id, id | opzionale; ON DELETE RESTRICT |
+| surveys | venue_id | venues | id | obbligatoria |
+| survey_votes | venue_id, survey_id | surveys | venue_id, id | obbligatoria; ON DELETE RESTRICT |
+| survey_votes | venue_id, customer_id | customers | venue_id, id | opzionale; anonimo se NULL e voter_hash presente |
+| wheel_spins | venue_id, customer_id | customers | venue_id, id | obbligatoria; ON DELETE RESTRICT |
+| private_feedbacks | venue_id, customer_id | customers | venue_id, id | opzionale; ON DELETE RESTRICT |
+| private_feedbacks | venue_id, consent_record_id | consent_records | venue_id, id | obbligatoria; ON DELETE RESTRICT e verifica soggetto/finalità |
+| venue_tables | venue_id | venues | id | obbligatoria |
+| table_calls | venue_id, venue_table_id | venue_tables | venue_id, id | obbligatoria; ON DELETE RESTRICT |
+| waitlist_entries | venue_id | venues | id | obbligatoria; token ospite hash |
+| bookings | venue_id, customer_id | customers | venue_id, id | opzionale; ON DELETE RESTRICT |
+| quote_requests | venue_id, customer_id | customers | venue_id, id | opzionale; ON DELETE RESTRICT |
+| whatsapp_orders | venue_id, customer_id | customers | venue_id, id | opzionale; ON DELETE RESTRICT |
+| audit_logs | agency_id, venue_id | venues | agency_id, id | quando entrambi valorizzati devono corrispondere; per audit piattaforma usare venue_id NULL |
+| consent_records | venue_id, customer_id | customers | venue_id, id | opzionale; se anonimo customer_id NULL e subject_ref_hash obbligatorio |
+| push_subscriptions | venue_id | venues | id | nullable solo per dispositivo globale; scope locale obbligatorio per notifiche venue |
+| push_subscriptions | profile_id | profiles | id | opzionale per device anonimo registrato con challenge |
+| referral_events | venue_id, referrer_customer_id | customers | venue_id, id | opzionale; obbligatoria se referral B2C con invitante cliente |
+| referral_events | venue_id, referred_customer_id | customers | venue_id, id | opzionale; obbligatoria se referral B2C convertito |
+| referral_events | agency_id, partner_lead_id | partner_leads | agency_id, id | opzionale; obbligatoria per referral partner/agency B2B |
+| referral_events | related_event_id | referral_events | id | FK semplice self-reference per evento compensativo, ON DELETE RESTRICT |
+
+**Regole DDL obbligatorie:**
+- Ogni tabella figlia espone la propria PK UUID e, se è padre di relazioni tenant-scoped, una UNIQUE esatta sulle colonne composite referenziate.
+- Le FK composite usano ON DELETE RESTRICT per entità e storico operativo. Le relazioni opzionali usano colonne nullable coerenti; CHECK XOR impedisce che una parte dello scope sia valorizzata senza l'altra.
+- Ogni colonna FK è indicizzata sul lato figlio. La FK semplice a venues/agencies è ammessa solo quando non esiste un secondo identificatore tenant da confrontare; quando entrambi sono presenti si usa la FK composite.
+- Le relazioni agency-scoped non possono collegare un lead, locale o membro a un'agenzia differente. Le relazioni venue-scoped non possono collegare cliente, movimento, feedback, claim o chiamata a un altro locale.
+- Le relazioni tra profili e tenant (venue_members, agency_members, staff_devices, push_subscriptions) richiedono anche verifica di membership/ownership lato autorizzazione: la FK garantisce integrità, non concede accesso.
+
 ## C4. Relazioni e FK composite obbligatorie
 
 Ogni tabella tenant-scoped che contiene un riferimento a un'altra tabella tenant-scoped deve usare FK composite. Le nuove tabelle 29–32 seguono la stessa regola. Esempi SQL concettuali:
@@ -748,6 +803,20 @@ Regola di accettazione: deve fallire a livello PostgreSQL ogni tentativo di coll
 7. **Public Anon:** visitatore non autenticato; solo funzioni pubbliche esplicitamente esposte.
 
 \`service_role\` è un'identità tecnica server-side e non un ottavo ruolo applicativo. Non deve essere esposta nel browser né usata per aggirare controlli senza una funzione server verificata.
+
+## D1.1 Ruoli tecnici Supabase/PostgreSQL e mapping applicativo
+
+- `anon`: ruolo SQL/JWT per richieste senza sessione Supabase autenticata. Nessun accesso diretto alle tabelle operative o contenenti PII; solo funzioni/RPC pubbliche allowlist.
+- `authenticated`: ruolo SQL/JWT per sessione Supabase Auth valida. Non equivale a Owner, Manager, Agency Admin o Customer: il ruolo applicativo si ricava da `auth.uid()` e membership attiva persistita in `agency_members`/ `venue_members`, oppure da token Customer/Staff dedicato validato server-side.
+- `service_role`: credenziale privilegiata server-side che bypassa RLS. Mai nel browser, bundle, localStorage o log. Ogni Edge Function che la usa deve ricostruire identità, membership, tenant, scope, piano e permesso prima di eseguire operazioni; il bypass RLS non è autorizzazione applicativa.
+- **Superadmin:** flag/membership amministrativa protetta, MFA verificata e audit; non derivabile da input o claim modificabile dal client.
+- **Agency Admin:** membership attiva con agency_id persistito; accesso limitato all'agenzia e ai locali associati.
+- **Business Owner/Manager:** membership attiva nel locale; Owner e Manager sono distinti da ruolo e permessi persistiti.
+- **Staff Device:** token casuale ad alta entropia con hash, revoca e scope verificati server-side; non usare un JWT Owner condiviso.
+- **Customer:** token opaco legato al record cliente o sessione autenticata associata; accesso esclusivamente ai propri record.
+- **Public Anon:** chiamante anonimo, non membro; nessun ruolo operativo implicito.
+
+I custom claims JWT non sono fonte autoritativa per tenant o ruolo se possono essere scritti dal client. La membership viene verificata sul database o tramite claim firmati dal backend con strategia di revoca/refresh documentata. `authenticated` senza membership attiva non accede alle righe Business; `anon` non ottiene SELECT diretta sulle tabelle operative.
 
 ## D2. Legenda matrice RLS
 

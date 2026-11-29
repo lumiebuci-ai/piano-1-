@@ -606,7 +606,7 @@ Le seguenti sono specifiche di colonne e vincoli da tradurre in DDL durante la f
 ### 29. gift_card_transactions
 - `id uuid PK`, `venue_id uuid NOT NULL`, `gift_card_id uuid NOT NULL`.
 - `movement_type text CHECK IN (issue, reload, redeem, refund, adjustment)`; `amount numeric(12,2) NOT NULL CHECK (amount > 0)`; `balance_delta numeric(12,2) NOT NULL`; `currency char(3) NOT NULL`.
-- `balance_before numeric(12,2) NOT NULL CHECK (balance_before >= 0)`, `balance_after numeric(12,2) NOT NULL CHECK (balance_after >= 0)`; CHECK `balance_after = balance_before + balance_delta`, amount = abs(balance_delta), segno coerente con movement_type.
+- `balance_before numeric(12,2) NOT NULL CHECK (balance_before >= 0)`, `balance_after numeric(12,2) NOT NULL CHECK (balance_after >= 0)`; CHECK `balance_after = balance_before + CASE WHEN movement_type='redeem' THEN -amount ELSE amount END`; currency uguale a gift_cards.currency.
 - `operation_ref text NULL`, `idempotency_key text NOT NULL`, `actor_type text CHECK IN (profile, staff_device, system, provider)`, `actor_profile_id uuid NULL`, `actor_device_id uuid NULL`, `created_at timestamptz NOT NULL DEFAULT now()`.
 - UNIQUE `(venue_id,id)`, `(venue_id,idempotency_key)`; FK composite `(venue_id,gift_card_id) -> gift_cards(venue_id,id)`; FK actor_profile_id -> profiles.id; FK composite `(venue_id,actor_device_id) -> staff_devices(venue_id,id)`.
 - CHECK: actor_type profile richiede actor_profile_id; staff_device richiede actor_device_id; system/provider non accettano actor dichiarati dal client.
@@ -629,7 +629,7 @@ Le seguenti sono specifiche di colonne e vincoli da tradurre in DDL durante la f
 
 ### 32. referral_events
 - `id uuid PK`, `venue_id uuid NULL`, `agency_id uuid NULL`, `partner_lead_id uuid NULL`, `referrer_customer_id uuid NULL`, `referred_customer_id uuid NULL`.
-- CHECK XOR: esattamente uno tra `venue_id` e `agency_id`; `referral_type='customer'` richiede venue, `referral_type IN ('partner','agency')` richiede agency e partner_lead.
+- CHECK: almeno uno tra `venue_id` e `agency_id` deve essere valorizzato. `referral_type='customer'` richiede venue e riferimenti cliente; `referral_type IN ('partner','agency')` richiede agency e partner_lead. Venue e agency possono coesistere per attribuzione B2B riferita a un locale, ma in tal caso la FK composite `(agency_id,venue_id) -> venues(agency_id,id)` impone che il locale appartenga proprio a quell'agenzia.
 - `referral_type text CHECK IN (customer, partner, agency)`; `event_type text CHECK IN (created, attributed, qualified, bonus_accrued, bonus_granted, reversed, rejected, expired)`.
 - `status text CHECK IN (pending, attributed, qualified, rewarded, reversed, rejected, expired)`; `attribution_code_hash text NULL`, `bonus_type text NULL`, `bonus_amount numeric(12,2) NULL CHECK (bonus_amount >= 0)`, `bonus_currency char(3) NULL`, `bonus_points integer NULL CHECK (bonus_points >= 0)`.
 - `idempotency_key text NOT NULL`, `related_event_id uuid NULL`, `created_at timestamptz NOT NULL DEFAULT now()`, `actor_profile_id uuid NULL FK profiles.id`, `metadata jsonb NOT NULL DEFAULT '{}'` senza PII non necessaria.
@@ -754,7 +754,8 @@ Tutte le FK indicate sono obbligatorie nel DDL. `RESTRICT` è il default per dat
 | flash_offer_claims | venue_id, redeemed_by_device_id | staff_devices | venue_id, id | RESTRICT, nullable |
 | push_subscriptions | venue_id | venues | id | RESTRICT, nullable per sottoscrizione globale |
 | push_subscriptions | profile_id | profiles | id | RESTRICT, nullable per dispositivo anonimo |
-| push_subscriptions | venue_id, profile_id | venue_members | venue_id, profile_id | RESTRICT quando entrambi valorizzati |
+| push_subscriptions | venue_id | venues | id | RESTRICT, nullable per sottoscrizione globale |
+| push_subscriptions | profile_id | profiles | id | RESTRICT, nullable per dispositivo anonimo |
 | referral_events | venue_id | venues | id | RESTRICT, solo referral B2C |
 | referral_events | agency_id | agencies | id | RESTRICT, solo referral B2B |
 | referral_events | agency_id, partner_lead_id | partner_leads | agency_id, id | RESTRICT, solo referral partner/agency |
@@ -774,12 +775,12 @@ Per ogni FK composita la tabella padre deve possedere la UNIQUE esatta sulle col
 - `partner_leads`: quando `agency_id` e `venue_id` o `referred_by_venue_id` sono entrambi valorizzati, il locale deve appartenere alla stessa agenzia.
 - `customers`: `referred_by_customer_id IS NULL OR referred_by_customer_id <> id`; la FK composita impone lo stesso locale.
 - `loyalty_transactions`: `staff_device_id IS NULL OR actor_profile_id IS NOT NULL OR staff_device_id IS NOT NULL`; il device deve appartenere allo stesso venue. Importi/variazioni sono coerenti con `transaction_type`.
-- `gift_card_transactions`: aggiungere `balance_delta numeric(12,2) NOT NULL` perché la specifica già richiede la relazione tra saldo precedente e successivo ma non dichiara la colonna delta. CHECK `balance_after = balance_before + balance_delta`; `issue/reload/refund` richiedono delta positivo, `redeem` negativo, `adjustment` delta non nullo; `amount = abs(balance_delta)`; valuta uguale alla gift card. La transazione blocca la carta e aggiorna saldo e ledger insieme.
+- `gift_card_transactions`: senza introdurre una colonna delta ulteriore, il segno è determinato da `movement_type`: `issue`, `reload`, `refund` e `adjustment` accreditano `amount`; `redeem` lo addebita. CHECK `balance_after = balance_before + CASE WHEN movement_type='redeem' THEN -amount ELSE amount END`; adjustment negativo va registrato come movimento compensativo `redeem` con operation_ref collegato. La valuta deve coincidere con quella della gift card.
 - `flash_offers`: `starts_at < ends_at`; `claims_count >= 0`; se `max_claims` non è NULL, `claims_count <= max_claims`.
-- `flash_offer_claims`: esattamente uno tra `customer_id` e `subject_ref_hash`; il device di riscatto deve appartenere allo stesso venue. I codici hash non sono mai restituiti al client dopo l'emissione.
+- `flash_offer_claims`: esattamente uno tra `customer_id` e `subject_ref_hash`; il device di riscatto deve appartenere allo stesso venue. Transizioni consentite: reserved→redeemed, reserved→expired, reserved→cancelled; rejected è terminale e non incrementa il contatore. Redeemed è terminale e non libera capienza. Le transizioni sono RPC-only e aggiornano claims_count nella stessa transazione. I codici hash non sono mai restituiti al client dopo l'emissione.
 - `consent_records`: esattamente uno tra `customer_id` e `subject_ref_hash`; `subject_key` è obbligatorio e prodotto con HMAC server-side su soggetto + venue, mai dal browser.
-- `push_subscriptions`: esattamente uno tra `profile_id` e `device_ref_hash`; se `profile_id` e `venue_id` sono entrambi valorizzati, deve esistere la membership corrispondente in `venue_members`.
-- `referral_events`: esattamente uno tra `venue_id` e `agency_id`; `referral_type='customer'` richiede venue e riferimenti cliente coerenti; `referral_type IN ('partner','agency')` richiede agency e partner_lead; referrer e referred non possono coincidere.
+- `push_subscriptions`: almeno uno tra `profile_id` e `device_ref_hash`; FK profilo/venue verificano identità e tenant, mentre l'eventuale membership o challenge dispositivo è verificata dalla funzione autorizzativa. Non imporre FK a venue_members perché una sottoscrizione può appartenere a un Customer e non soltanto a un membro Business.
+- `referral_events`: almeno uno tra `venue_id` e `agency_id`; se entrambi sono valorizzati, il venue deve appartenere all'agenzia tramite FK composite `(agency_id,venue_id)`. Customer referral richiede venue e riferimenti cliente coerenti; partner/agency referral richiede agency e partner_lead; referrer e referred non possono coincidere.
 - Tutte le date di intervalli devono rispettare inizio < fine; tutte le quantità monetarie hanno valuta esplicita e non usano floating point.
 
 ### C3.33.4 Indici obbligatori
@@ -1084,7 +1085,7 @@ Il QR contiene venue/table identifier e token firmato non reversibile. La chiave
 
 Ogni finalità è distinta: presa visione informativa/privacy notice, trattamento necessario al servizio, marketing, promozioni compleanno, profilazione se introdotta e feedback privato. Non esiste un booleano unico che sostituisce le finalità.
 
-Ogni riga di `consent_records` è un evento immutabile: `granted`, `rejected` oppure `revoked`. Il grant originario è identificato dal suo `id`; l'evento di revoca ha un proprio nuovo `id` e valorizza `origin_consent_id) con l'ID del grant originario. Il soggetto è identificato da customer_id oppure subject_ref_hash e da subject_key HMAC; venue_id e purpose fanno parte della chiave referenziale. La versione dell'informativa e l'hash del testo sono registrati su ogni evento.
+Ogni riga di `consent_records` è un evento immutabile: `granted`, `rejected` oppure `revoked`. Il grant originario è identificato dal suo `id`; l'evento di revoca ha un proprio nuovo `id` e valorizza `origin_consent_id` con l'ID del grant originario. Il soggetto è identificato da customer_id oppure subject_ref_hash e da subject_key HMAC; venue_id e purpose fanno parte della chiave referenziale. La versione dell'informativa e l'hash del testo sono registrati su ogni evento.
 
 La revoca non aggiorna status, withdrawn_at o evidence del grant originario e non cancella la prova precedente. La revoca produce effetto dalla propria captured_at sui trattamenti futuri della sola finalità indicata. Un nuovo consenso successivo è un nuovo evento granted con nuovo ID e nuova prova; non riattiva il vecchio grant.
 
@@ -1092,14 +1093,13 @@ Il consenso non deve essere preselezionato. La privacy notice/receipt, il tratta
 
 ## G2. Collegamento private_feedbacks / consent_records
 
-Controllo transazionale obbligatorio: il backend deve confrontare customer_id oppure subject_ref_hash del feedback con lo stesso soggetto del record di consenso; verificare purpose = private_feedback, status = granted, captured_at <= submitted_at, assenza di revoca efficace prima dell'invio e policy_version valida in quella data. La versione dell'informativa e l'hash del testo mostrato devono essere conservati nella prova. Il solo vincolo di venue non basta. Per soggetti anonimi il subject_ref_hash deve essere un HMAC con chiave server-side e ambito limitato al locale/finalità.
+Il feedback privato è inseribile solo nella stessa transazione in cui il backend verifica un evento `granted` con `purpose='private_feedback'`, stesso venue e stesso subject_key del mittente, policy_version valida e timestamp del grant non successivo all'invio. Deve inoltre verificare che non esista un evento `revoked` con `origin_consent_id` uguale al grant e `captured_at` non successivo all'invio. La FK composite impedisce collegamenti tra locali o soggetti diversi; il trigger/controllo transazionale verifica che l'origine sia un grant effettivo.
 
-
-- \`private_feedbacks.consent_record_id\` obbligatorio.
-- FK composita su \`venue_id,consent_record_id\`.
-- Prima dell'inserimento il backend verifica che il consenso sia \`granted\`, non revocato, della finalità \`private_feedback\`, e riferito allo stesso soggetto/tenant.
-- Se il feedback è anonimo, associare una prova al soggetto anonimo tramite identificatore pseudonimo adeguatamente protetto; non inventare un customer_id.
-- Una revoca successiva non cancella il fatto storico che il feedback fu inviato con consenso valido; attiva invece la policy di retention/cancellazione applicabile.
+- `private_feedbacks.consent_record_id` è obbligatorio e punta al grant originario, non all'evento di revoca.
+- FK composite `(venue_id,consent_record_id) -> consent_records(venue_id,id)` e FK customer composite quando customer_id è valorizzato.
+- Il backend confronta customer_id oppure subject_ref_hash/subject_key del feedback con il medesimo soggetto del consenso; non è sufficiente il solo venue_id.
+- Se il mittente è anonimo, il subject_ref_hash è HMAC server-side scoped a locale/finalità; non si inventa customer_id.
+- Una revoca successiva all'invio non invalida retroattivamente il feedback già inviato con prova valida, ma blocca gli usi futuri e attiva retention/cancellazione applicabile.
 - Nessun dato sensibile superfluo nei metadati.
 
 ## G3. Privacy by design
@@ -1543,22 +1543,21 @@ La soglia temporale del rollback va misurata in staging e non promessa senza pro
 
 ## O1. Correzioni strutturali introdotte in questa revisione
 
-1. **Conteggio database:** canonizzate 32 tabelle, incluse consent_records e le quattro nuove tabelle, in elenco, diagramma logico, definizioni, matrice RLS e test.
-2. **RLS:** matrice completa 32 tabelle × 7 ruoli, con default deny e superfici pubbliche via RPC/Edge Functions.
-3. **FK composite:** portate nel Documento C le relazioni tenant-scoped, incluse table_calls/venue_tables, loyalty_transactions/customers, survey_votes/surveys e wheel_spins/customers.
-4. **Feedback e consensi:** \`private_feedbacks\` richiede un riferimento composito a \`consent_records\`; consensi granulari, versionati e revocabili senza cancellazione della prova.
-5. **Abbonamenti:** \`subscription_events\` è append-only, FK RESTRICT e storico persistente in sospensione, cancellazione, archiviazione e disattivazione.
-6. **Prezzi:** separati 79 € Agenzia White Label, 14,90 € Locale Standard/Essenziale e 29,90 € Locale Completo + AI.
-7. **Review gating:** eliminato dalla progettazione 2.0; recensione pubblica neutrale e feedback privato separato.
-8. **Radar:** GPS entro 80m e QR tavolo firmato in modalità ibrida; fallback configurabile e verifica server-side.
-9. **Business/Customer:** esperienze distinte con backend tenant condiviso e API pubbliche minimizzate.
-10. **Modularità:** QR pubblico mostra solo moduli attivi e configurazioni allowlist.
-11. **Migrazione:** nessuna funzione legacy viene dichiarata migrata finché non è mappata, riconciliata e testata.
-12. **Ledger gift card:** introdotta gift_card_transactions con FK composite, idempotenza, transazioni atomiche e storno compensativo.
-13. **Claim offerte:** introdotta flash_offer_claims con limiti atomici, codice non enumerabile e stati tracciati.
-14. **Push:** introdotta push_subscriptions con endpoint/chiavi cifrati server-side, revoca e scadenza.
-15. **Referral:** introdotta referral_events per attribuzione, qualificazione, bonus, reversal e anti-auto-referral.
-16. **Stato implementativo:** la specifica non presenta funzioni progettate come già rilasciate.
+1. **Conteggio database:** confermate esattamente 32 tabelle, senza introdurre nuove tabelle.
+2. **DDL canonico:** consolidati PK, UNIQUE, tutte le FK, CHECK e indici nella sezione C3.33; C4 e C5 rinviano a tale registro e non duplicano vincoli.
+3. **FK attori:** aggiunte le relazioni mancanti a profiles e staff_devices, comprese gift_card_transactions e referral_events, oltre a tutte le altre FK actor/profile/device dichiarate.
+4. **Consensi:** introdotti origin_consent_id, evento di revoca separato, subject_key, prova versionata, FK self-composite e UNIQUE parziale anti-duplicato; il grant originario resta immutato.
+5. **Claim offerte:** definiti stati che occupano capienza, transizioni, scadenza, annullamento, riscatto e contatore occupato aggiornato atomicamente.
+6. **RLS:** D3 e D4 allineate; anon non legge direttamente nessuna tabella; offerte e sondaggi sono serviti esclusivamente da RPC/Edge allowlist, senza viste pubbliche.
+7. **Abbonamenti:** subscription_events resta append-only con FK RESTRICT e storico persistente in sospensione, cancellazione e archiviazione.
+8. **Prezzi:** separati 79 € Agenzia White Label, 14,90 € Locale Standard/Essenziale e 29,90 € Locale Completo + AI.
+9. **Review gating:** assente; recensione pubblica neutrale e feedback privato separato.
+10. **Radar:** GPS entro 80m e QR tavolo firmato secondo modalità configurata.
+11. **Business/Customer:** esperienze distinte con backend tenant condiviso e API pubbliche minimizzate.
+12. **Modularità:** QR pubblico mostra solo moduli attivi e configurazioni allowlist.
+13. **Migrazione:** nessuna funzione legacy viene dichiarata migrata finché non è mappata, riconciliata e testata.
+14. **Ledger gift card, referral, push e claim:** movimenti, attribuzioni, sottoscrizioni push e riscatti sono protetti da idempotenza, scope e transazioni.
+15. **Stato implementativo:** la specifica non presenta funzioni progettate come già rilasciate.
 
 ## O2. Criticità aperte da risolvere prima del go-live
 

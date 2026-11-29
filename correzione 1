@@ -596,7 +596,7 @@ Le seguenti sono specifiche di colonne e vincoli da tradurre in DDL durante la f
 - `origin_consent_id uuid NULL`: NULL per grant/rejection originari; obbligatorio per evento revoked e riferito all'ID del grant originario.
 - `captured_via text CHECK IN (customer_ui, business_ui, paper_import, api)`, `captured_at timestamptz NOT NULL`, `evidence_json jsonb NOT NULL` con versione/hash testo mostrato, timestamp UTC, canale, azione affermativa e prova minima.
 - `actor_profile_id uuid NULL FK profiles.id`, `actor_device_id uuid NULL` con FK composita `(venue_id,actor_device_id) -> staff_devices(venue_id,id)`; `created_at timestamptz NOT NULL DEFAULT now()`.
-- CHECK: esattamente uno tra customer_id e subject_ref_hash; status=revoked se e solo se origin_consent_id è valorizzato. La revoca è una nuova riga e non si usa withdrawn_at per mutare il grant.
+- CHECK: esattamente uno tra customer_id e subject_ref_hash; status=revoked se e solo se origin_consent_id è valorizzato. La revoca è una nuova riga e non muta il grant originario.
 - UNIQUE `(venue_id,id)` e `(venue_id,id,subject_key,purpose)`; UNIQUE parziale `(venue_id,origin_consent_id) WHERE status='revoked'`.
 - FK composita `(venue_id,customer_id) -> customers(venue_id,id)`; FK self-composite `(venue_id,origin_consent_id,subject_key,purpose) -> consent_records(venue_id,id,subject_key,purpose)`.
 - Trigger di integrità: l'origine deve essere un evento status=granted, dello stesso soggetto/locale/finalità, con captured_at non successivo alla revoca e senza revoca precedente. La FK composita garantisce soggetto, locale e finalità; il trigger garantisce che l'origine sia un grant e non una revoca o rejection.
@@ -1087,7 +1087,7 @@ Ogni finalità è distinta: presa visione informativa/privacy notice, trattament
 
 Ogni riga di `consent_records` è un evento immutabile: `granted`, `rejected` oppure `revoked`. Il grant originario è identificato dal suo `id`; l'evento di revoca ha un proprio nuovo `id` e valorizza `origin_consent_id` con l'ID del grant originario. Il soggetto è identificato da customer_id oppure subject_ref_hash e da subject_key HMAC; venue_id e purpose fanno parte della chiave referenziale. La versione dell'informativa e l'hash del testo sono registrati su ogni evento.
 
-La revoca non aggiorna status, withdrawn_at o evidence del grant originario e non cancella la prova precedente. La revoca produce effetto dalla propria captured_at sui trattamenti futuri della sola finalità indicata. Un nuovo consenso successivo è un nuovo evento granted con nuovo ID e nuova prova; non riattiva il vecchio grant.
+La revoca non aggiorna status o evidence del grant originario e non cancella la prova precedente. La revoca produce effetto dalla propria captured_at sui trattamenti futuri della sola finalità indicata. Un nuovo consenso successivo è un nuovo evento granted con nuovo ID e nuova prova; non riattiva il vecchio grant.
 
 Il consenso non deve essere preselezionato. La privacy notice/receipt, il trattamento necessario al servizio, marketing, compleanno, profilazione e feedback restano finalità distinte.
 

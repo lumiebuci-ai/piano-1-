@@ -366,7 +366,7 @@ Le seguenti sono specifiche di colonne e vincoli da tradurre in DDL durante la f
 - \`provider text\`, \`provider_customer_ref text\`, \`provider_subscription_ref text\`
 - \`archived_at timestamptz\`, \`created_at\`, \`updated_at\`
 - CHECK XOR: se scope_type=agency valorizzare solo agency_id; se venue valorizzare solo venue_id.
-- Nessuna cancellazione fisica ordinaria. Una sottoscrizione archiviata conserva ID e riferimenti agli eventi.
+- `UNIQUE(venue_id,id)` e `UNIQUE(agency_id,id)` per FK composite di scope; FK opzionali a `venues(id)`/`agencies(id)` con CHECK XOR coerente con scope_type. Nessuna cancellazione fisica ordinaria. Una sottoscrizione archiviata conserva ID e riferimenti agli eventi.
 
 ### 10. subscription_events
 - \`id uuid PK\`
@@ -391,7 +391,7 @@ Le seguenti sono specifiche di colonne e vincoli da tradurre in DDL durante la f
 - \`status text CHECK new|contacted|qualified|converted|rejected\`
 - \`referral_code text\`, \`converted_at timestamptz\`
 - \`created_at\`, \`updated_at\`
-- PII accessibile soltanto ai ruoli autorizzati e con retention definita.
+- `UNIQUE(agency_id,id)` per FK composite; FK composite `(agency_id,venue_id) -> venues(agency_id,id)` quando lead associato a locale dell'agenzia; `referred_by_venue_id` deve essere collegato a venue dello stesso agency scope quando l'attribuzione è agency-based. PII accessibile soltanto ai ruoli autorizzati e con retention definita.
 
 ### 12. customers
 - \`id uuid PK\`
@@ -435,7 +435,7 @@ Le seguenti sono specifiche di colonne e vincoli da tradurre in DDL durante la f
 - \`expires_at timestamptz NULL\`, \`issued_to_customer_id uuid NULL\`
 - \`created_at\`, \`updated_at\`
 - \`UNIQUE(venue_id,id)\`, \`UNIQUE(venue_id,code_hash)\`
-- FK composita per cliente, se presente. I movimenti di saldo vanno registrati in audit/ledger transazionale; non affidarsi a decrementi client-side.
+- FK composita opzionale `(venue_id,issued_to_customer_id) -> customers(venue_id,id) ON DELETE RESTRICT`. `UNIQUE(venue_id,id)` è chiave padre di `gift_card_transactions`. I movimenti sono registrati esclusivamente in gift_card_transactions; non affidarsi a decrementi client-side.
 
 ### 15. flash_offers
 - \`id uuid PK\`
@@ -561,7 +561,7 @@ Le seguenti sono specifiche di colonne e vincoli da tradurre in DDL durante la f
 - \`contact_name text\`, \`contact_ciphertext text NULL\`
 - \`status text CHECK new|in_progress|sent|accepted|rejected|closed\`
 - \`created_at\`, \`updated_at\`, \`UNIQUE(venue_id,id)\`, \`UNIQUE(venue_id,request_code)\`
-- FK composita per customer se valorizzato.
+- FK composita opzionale `(venue_id,customer_id) -> customers(venue_id,id) ON DELETE RESTRICT`.
 - Non usare bookings come tabella fallback per preventivi.
 
 ### 26. whatsapp_orders
@@ -573,7 +573,7 @@ Le seguenti sono specifiche di colonne e vincoli da tradurre in DDL durante la f
 - \`total_amount numeric(12,2) NULL\`, \`currency char(3) NULL\`
 - \`status text CHECK prepared|whatsapp_opened|submitted|cancelled\`
 - \`created_at\`, \`updated_at\`, \`UNIQUE(venue_id,id)\`, \`UNIQUE(venue_id,order_reference)\`
-- FK composita per customer se valorizzato.
+- FK composita opzionale `(venue_id,customer_id) -> customers(venue_id,id) ON DELETE RESTRICT`.
 - Il log non prova che WhatsApp abbia consegnato o accettato l'ordine. Non registrare numeri personali hardcoded.
 
 ### 27. audit_logs
@@ -808,6 +808,8 @@ La matrice indica capacità massime e non sostituisce le policy SQL specifiche. 
 - I ruoli Manager e Staff hanno scope più ristretto dell'Owner; l'applicazione verifica anche i permessi di modulo.
 - Le policy non si basano su claim JWT personalizzati modificabili dal client.
 - I test verificano anche UPDATE/DELETE, non solo SELECT.
+
+**Mappatura JWT/membership:** Superadmin deriva da membership/flag amministrativo non modificabile dal client e MFA verificata; Agency Admin da `agency_members` attiva e `agency_id` derivato dal DB; Owner/Manager da `venue_members` attiva e ruolo persistito; Staff Device da token casuale con hash, revoca e scope verificati; Customer da token tessera o sessione associata al customer; Public Anon da `anon` con sole funzioni pubbliche allowlist. Il ruolo `authenticated` da solo non conferisce accesso a righe Business o Customer.
 
 ## D5. Funzioni autorizzative centralizzate
 

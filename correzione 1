@@ -845,7 +845,7 @@ Gli indici, le UNIQUE parziali e i vincoli aggiuntivi sono definiti in modo cano
 - Punti, timbri, gift card e premi: scrittura tramite transazione DB; idempotency key obbligatoria. Gift card usa `gift_card_transactions` come ledger di riferimento, non il solo saldo denormalizzato.
 - Saldi: calcolati o aggiornati nella stessa transazione che inserisce il movimento.
 - Ruota: configurazione con probabilità positive e somma esatta 100%; estrazione server-side.
-- Offerte: `flash_offer_claims` e UPDATE condizionale atomico con controllo \`claims_count < max_claims\`.
+- Offerte: la RPC blocca la riga `flash_offers` con `SELECT ... FOR UPDATE`, verifica stato attivo/finestra/modulo, processa sotto lo stesso lock le prenotazioni scadute non ancora liberate, verifica `claims_count < max_claims`, inserisce il claim `reserved` e incrementa il contatore nella stessa transazione. Riscatto e annullamento competono sul lock della stessa offerta/claim: `reserved -> redeemed` mantiene il posto; `reserved -> cancelled/expired` decrementa una sola volta. Un worker di scadenza usa lo stesso lock e la stessa RPC; una redemption arrivata dopo `expires_at` viene rifiutata e converte il claim in `expired`. Retry sono idempotenti. `claims_count` deve sempre coincidere con il numero di claim `reserved` + `redeemed`; trigger transazionale e job di riconciliazione verificano l'invariante, mentre CHECK impedisce valori negativi o superiori a `max_claims`.
 - Sondaggi: unique su \`venue_id,survey_id,voter_hash\`.
 - Prenotazioni: lock/constraint per impedire sovrapposizioni.
 - Tavoli: cooldown indicizzato per tavolo e tipo chiamata.
